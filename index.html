@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Asistencia QR</title>
+
+<!-- Firebase (SDK compat, para poder usar sintaxis simple sin herramientas de compilación) -->
+<script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
+
+<!-- Generador de QR -->
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+<!-- Exportar a Excel -->
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+<style>
+  :root{
+    --pizarron:#1f3d2f; --pizarron-2:#274a38; --tiza:#f4f1e8; --tiza-dim:#cfd6ca;
+    --gis-amarillo:#e8b64c; --gis-rojo:#d9694f; --gis-verde:#7fb88f;
+    --linea:rgba(244,241,232,0.14); --radius:14px;
+    font-family:'Georgia','Iowan Old Style',serif;
+  }
+  *{ box-sizing:border-box; }
+  body{
+    margin:0; min-height:100vh; background:var(--pizarron); color:var(--tiza);
+    display:flex; justify-content:center; padding:28px 16px 60px; -webkit-font-smoothing:antialiased;
+  }
+  .app{ width:100%; max-width:520px; }
+  .eyebrow{ font-family:'Courier New',monospace; letter-spacing:.14em; text-transform:uppercase; font-size:11px; color:var(--gis-amarillo); margin-bottom:6px; }
+  h1{ font-size:28px; margin:0 0 4px; font-weight:400; }
+  .sub{ color:var(--tiza-dim); font-size:14px; margin:0 0 26px; line-height:1.5; }
+  .card{ background:var(--pizarron-2); border:1px solid var(--linea); border-radius:var(--radius); padding:22px; margin-bottom:18px; box-shadow:0 10px 30px rgba(0,0,0,0.25); }
+  label{ display:block; font-family:'Courier New',monospace; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--tiza-dim); margin-bottom:6px; }
+  input[type=text]{ width:100%; background:rgba(244,241,232,0.06); border:1px solid var(--linea); border-radius:8px; padding:13px 12px; color:var(--tiza); font-size:16px; font-family:inherit; margin-bottom:16px; }
+  input[type=text]:focus{ outline:2px solid var(--gis-amarillo); outline-offset:1px; }
+  input[type=text]::placeholder{ color:rgba(244,241,232,0.35); }
+  button{ font-family:'Courier New',monospace; letter-spacing:.06em; text-transform:uppercase; font-size:13px; border:none; border-radius:8px; padding:14px 18px; cursor:pointer; width:100%; transition:transform .1s ease, opacity .15s ease; }
+  button:active{ transform:scale(0.98); }
+  button:disabled{ opacity:.45; cursor:not-allowed; }
+  .btn-primary{ background:var(--gis-amarillo); color:#1f3d2f; font-weight:bold; }
+  .btn-secondary{ background:transparent; color:var(--tiza); border:1px solid var(--linea); }
+  .qr-wrap{ background:var(--tiza); border-radius:10px; padding:18px; display:flex; justify-content:center; margin-bottom:16px; }
+  .timer{ text-align:center; font-family:'Courier New',monospace; font-size:42px; letter-spacing:.03em; margin:6px 0 4px; color:var(--gis-amarillo); }
+  .timer.expired{ color:var(--gis-rojo); }
+  .timer-label{ text-align:center; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--tiza-dim); margin-bottom:18px; }
+  .row{ display:flex; justify-content:space-between; align-items:baseline; margin-bottom:2px; }
+  .count{ font-size:13px; color:var(--tiza-dim); }
+  .count b{ color:var(--tiza); font-size:16px; }
+  ul.list{ list-style:none; margin:14px 0 0; padding:0; max-height:280px; overflow-y:auto; }
+  ul.list li{ display:flex; justify-content:space-between; gap:10px; padding:10px 0; border-bottom:1px solid var(--linea); font-size:14px; }
+  ul.list li:last-child{ border-bottom:none; }
+  ul.list .hora{ color:var(--tiza-dim); font-family:'Courier New',monospace; font-size:12px; white-space:nowrap; }
+  .empty{ color:var(--tiza-dim); font-size:13px; text-align:center; padding:18px 0; }
+  .stamp{ display:inline-block; border:2px solid var(--gis-verde); color:var(--gis-verde); font-family:'Courier New',monospace; letter-spacing:.08em; text-transform:uppercase; font-size:12px; padding:6px 12px; border-radius:6px; transform:rotate(-2deg); }
+  .center{ text-align:center; }
+  .link-box{ display:flex; gap:8px; margin-top:10px; }
+  .link-box input{ margin-bottom:0; font-size:12px; font-family:'Courier New',monospace; }
+  .link-box button{ width:auto; white-space:nowrap; padding:0 14px; }
+  .note{ font-size:12px; color:var(--tiza-dim); line-height:1.6; margin-top:14px; }
+  .note b{ color:var(--tiza); }
+  .error-box{ border:1px solid rgba(217,105,79,0.4); background:rgba(217,105,79,0.08); border-radius:10px; padding:16px; font-size:14px; line-height:1.6; }
+  .spinner{ width:22px; height:22px; border-radius:50%; border:3px solid rgba(244,241,232,0.2); border-top-color:var(--gis-amarillo); animation:spin .8s linear infinite; margin:0 auto; }
+  @keyframes spin{ to{ transform:rotate(360deg); } }
+  code{ background:rgba(244,241,232,0.08); padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<div class="app" id="app"><div class="spinner" style="margin-top:80px;"></div></div>
+
+<script>
+/* =======================================================================
+   1) CONFIGURACIÓN DE FIREBASE
+   -----------------------------------------------------------------------
+   Reemplaza estos valores por los de TU proyecto de Firebase (es gratis).
+   Instrucciones completas en el archivo INSTRUCCIONES.md que te entregué
+   junto con este HTML. Mientras dejes los valores de ejemplo, la app te
+   mostrará una pantalla de configuración en vez de arrancar.
+======================================================================= */
+const firebaseConfig = {
+const firebaseConfig = {
+  apiKey: "AIzaSyBdM-C3m3U3mnCBUMvjX82sYPzNz7hXtGA",
+  authDomain: "asistencias-c6738.firebaseapp.com",
+  projectId: "asistencias-c6738",
+  storageBucket: "asistencias-c6738.firebasestorage.app",
+  messagingSenderId: "974521018744",
+  appId: "1:974521018744:web:7b7a42e4662ae7b640808d"
+};
+
+const CONFIG_PENDIENTE = firebaseConfig.apiKey === "TU_API_KEY";
+
+let db = null;
+if (!CONFIG_PENDIENTE){
+  firebase.initializeApp(firebaseConfig);
+  db = firebase.firestore();
+}
+
+/* =======================================================================
+   Utilidades
+======================================================================= */
+const $app = document.getElementById('app');
+
+function fmtTime(ms){
+  const total = Math.max(0, Math.floor(ms/1000));
+  const m = String(Math.floor(total/60)).padStart(2,'0');
+  const s = String(total%60).padStart(2,'0');
+  return m + ':' + s;
+}
+function fmtHora(ts){
+  const d = ts instanceof Date ? ts : new Date(ts);
+  return d.toLocaleTimeString('es-MX', { hour:'2-digit', minute:'2-digit', second:'2-digit' });
+}
+function escapeHtml(str){
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+function nombreCompleto(r){ return (r.apellidos + ' ' + r.nombres); }
+function ordenarAlfabetico(rows){
+  return rows.slice().sort((a,b) => nombreCompleto(a).localeCompare(nombreCompleto(b), 'es', {sensitivity:'base'}));
+}
+
+/* =======================================================================
+   2) Router: ¿modo docente o modo estudiante?
+======================================================================= */
+const params = new URLSearchParams(window.location.search);
+const sessionParam = params.get('session');
+
+if (CONFIG_PENDIENTE){
+  renderConfigPendiente();
+} else if (sessionParam){
+  renderStudentView(sessionParam);
+} else {
+  renderTeacherView();
+}
+
+function renderConfigPendiente(){
+  $app.innerHTML = `
+    <div class="eyebrow">Asistencia QR</div>
+    <h1>Falta configurar Firebase</h1>
+    <div class="card">
+      <div class="error-box">
+        Esta app necesita conectarse a un proyecto de Firebase para que el QR funcione
+        entre varios teléfonos. Abre este archivo con un editor de texto, busca
+        <code>firebaseConfig</code> al inicio del <code>&lt;script&gt;</code>, y reemplaza
+        los valores de ejemplo (<code>TU_API_KEY</code>, etc.) por los de tu propio
+        proyecto. Los pasos exactos están en <b>INSTRUCCIONES.md</b>.
+      </div>
+    </div>
+  `;
+}
+
+/* =======================================================================
+   3) VISTA DOCENTE
+======================================================================= */
+let teacherTimerHandle = null;
+let unsubscribeRegistros = null;
+
+function renderTeacherView(){
+  $app.innerHTML = `
+    <div class="eyebrow">Panel del docente</div>
+    <h1>Toma de asistencia</h1>
+    <p class="sub">Activa el código QR al inicio de la clase. Los estudiantes lo escanean
+    con su teléfono, se registran con su nombre completo y el código deja de aceptar
+    registros automáticamente a los 10 minutos.</p>
+
+    <div class="card" id="setupCard">
+      <label for="grupo">Grupo o materia (opcional)</label>
+      <input type="text" id="grupo" placeholder="Ej. 605 — Contabilidad">
+      <button class="btn-primary" id="btnActivar">Activar código QR</button>
+    </div>
+
+    <div id="sessionArea"></div>
+  `;
+  document.getElementById('btnActivar').addEventListener('click', activarSesion);
+}
+
+async function activarSesion(){
+  const grupo = document.getElementById('grupo').value.trim();
+  const btn = document.getElementById('btnActivar');
+  btn.disabled = true;
+  btn.textContent = 'Activando…';
+
+  const durationMs = 10 * 60 * 1000; // 10 minutos exactos, como se pidió
+  const createdAt = firebase.firestore.FieldValue.serverTimestamp();
+  const expiresAtMs = Date.now() + durationMs; // se corrige contra el reloj del servidor abajo
+
+  try{
+    const docRef = await db.collection('sessions').add({
+      grupo,
+      active: true,
+      createdAt,
+      expiresAt: expiresAtMs
+    });
+    // Ajuste fino: leemos el createdAt real del servidor para fijar expiresAt sin depender
+    // del reloj del teléfono del docente.
+    const snap = await docRef.get();
+    const serverCreatedAt = snap.data().createdAt ? snap.data().createdAt.toMillis() : Date.now();
+    const expiresAt = serverCreatedAt + durationMs;
+    await docRef.update({ expiresAt });
+
+    renderActiveSession(docRef.id, grupo, expiresAt);
+  }catch(e){
+    console.error(e);
+    btn.disabled = false;
+    btn.textContent = 'Activar código QR';
+    alert('No se pudo activar el código QR. Revisa tu conexión y las reglas de Firestore, e inténtalo de nuevo.');
+  }
+}
+
+function buildScanUrl(sessionId){
+  const base = window.location.href.split('?')[0].split('#')[0];
+  return base + '?session=' + sessionId;
+}
+
+function renderActiveSession(sessionId, grupo, expiresAt){
+  document.getElementById('setupCard').style.display = 'none';
+  const area = document.getElementById('sessionArea');
+  const url = buildScanUrl(sessionId);
+
+  area.innerHTML = `
+    <div class="card">
+      ${grupo ? `<div class="eyebrow">${escapeHtml(grupo)}</div>` : ''}
+      <div class="qr-wrap"><div id="qrcode"></div></div>
+      <div class="timer" id="timer">10:00</div>
+      <div class="timer-label" id="timerLabel">tiempo restante para escanear</div>
+      <div class="link-box">
+        <input type="text" readonly id="scanUrl" value="${url}">
+        <button class="btn-secondary" id="btnCopy">Copiar</button>
+      </div>
+      <div class="note">Comparte este QR o el enlace con el grupo. Deja de aceptar registros a los 10 minutos exactos de haberse activado.</div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <span class="count">Asistencias registradas</span>
+        <span class="count"><b id="countNum">0</b></span>
+      </div>
+      <ul class="list" id="liveList"><li class="empty" style="border:none;">Aún no hay registros…</li></ul>
+    </div>
+
+    <div id="finalArea"></div>
+  `;
+
+  new QRCode(document.getElementById('qrcode'), {
+    text: url, width: 220, height: 220, colorDark: '#1f3d2f', colorLight: '#f4f1e8'
+  });
+
+  document.getElementById('btnCopy').addEventListener('click', () => {
+    const input = document.getElementById('scanUrl');
+    input.select();
+    navigator.clipboard && navigator.clipboard.writeText(input.value).catch(()=>{});
+    const btn = document.getElementById('btnCopy');
+    const old = btn.textContent;
+    btn.textContent = 'Copiado';
+    setTimeout(()=>{ btn.textContent = old; }, 1200);
+  });
+
+  tickTimer(sessionId, expiresAt);
+  escucharRegistrosEnVivo(sessionId, expiresAt);
+}
+
+function tickTimer(sessionId, expiresAt){
+  clearInterval(teacherTimerHandle);
+  const el = document.getElementById('timer');
+  const label = document.getElementById('timerLabel');
+
+  function update(){
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 0){
+      el.textContent = '00:00';
+      el.classList.add('expired');
+      label.textContent = 'código QR caducado';
+      clearInterval(teacherTimerHandle);
+      finalizarSesion(sessionId);
+      return;
+    }
+    el.textContent = fmtTime(remaining);
+  }
+  update();
+  teacherTimerHandle = setInterval(update, 1000);
+}
+
+// Escucha en tiempo real: cada teléfono que se registra aparece aquí al instante,
+// sin recargar la página, gracias a onSnapshot de Firestore.
+function escucharRegistrosEnVivo(sessionId, expiresAt){
+  if (unsubscribeRegistros) unsubscribeRegistros();
+  unsubscribeRegistros = db.collection('sessions').doc(sessionId).collection('registros')
+    .onSnapshot(snapshot => {
+      const rows = snapshot.docs.map(d => {
+        const data = d.data();
+        return {
+          apellidos: data.apellidos,
+          nombres: data.nombres,
+          timestamp: data.timestamp && data.timestamp.toMillis ? data.timestamp.toMillis() : Date.now()
+        };
+      });
+      renderLiveList(ordenarAlfabetico(rows));
+    }, err => {
+      console.error('Error escuchando registros:', err);
+    });
+}
+
+function renderLiveList(rows){
+  document.getElementById('countNum').textContent = rows.length;
+  const list = document.getElementById('liveList');
+  if (!list) return;
+  if (rows.length === 0){
+    list.innerHTML = '<li class="empty" style="border:none;">Aún no hay registros…</li>';
+    return;
+  }
+  list.innerHTML = rows.map(r => `
+    <li>
+      <span>${escapeHtml(r.apellidos)} ${escapeHtml(r.nombres)}</span>
+      <span class="hora">${fmtHora(r.timestamp)}</span>
+    </li>
+  `).join('');
+}
+
+async function finalizarSesion(sessionId){
+  try{
+    await db.collection('sessions').doc(sessionId).update({ active: false });
+  }catch(e){ console.error(e); }
+
+  const snapshot = await db.collection('sessions').doc(sessionId).collection('registros').get();
+  const rows = ordenarAlfabetico(snapshot.docs.map(d => {
+    const data = d.data();
+    return {
+      apellidos: data.apellidos,
+      nombres: data.nombres,
+      timestamp: data.timestamp && data.timestamp.toMillis ? data.timestamp.toMillis() : Date.now()
+    };
+  }));
+  renderLiveList(rows);
+
+  const finalArea = document.getElementById('finalArea');
+  finalArea.innerHTML = `
+    <div class="card">
+      <div class="eyebrow">Sesión cerrada</div>
+      <p class="sub" style="margin-bottom:16px;">Se registraron <b style="color:var(--tiza)">${rows.length}</b> asistencia(s), ordenadas alfabéticamente. Ya puedes exportarlas.</p>
+      <button class="btn-primary" id="btnExportar">Exportar lista a Excel</button>
+      <div style="height:10px;"></div>
+      <button class="btn-secondary" id="btnNuevaSesion">Activar un nuevo código QR</button>
+    </div>
+  `;
+  document.getElementById('btnExportar').addEventListener('click', () => exportarExcel(rows));
+  document.getElementById('btnNuevaSesion').addEventListener('click', () => {
+    if (unsubscribeRegistros) unsubscribeRegistros();
+    renderTeacherView();
+  });
+}
+
+function exportarExcel(rows){
+  const data = rows.map((r, i) => ({
+    '#': i + 1,
+    'Apellidos': r.apellidos,
+    'Nombres': r.nombres,
+    'Hora de registro': fmtHora(r.timestamp)
+  }));
+  if (data.length === 0){
+    data.push({ '#':'', 'Apellidos':'(sin registros)', 'Nombres':'', 'Hora de registro':'' });
+  }
+  const ws = XLSX.utils.json_to_sheet(data);
+  ws['!cols'] = [{wch:4},{wch:24},{wch:24},{wch:16}];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Asistencia');
+  const fecha = new Date().toISOString().slice(0,10);
+  XLSX.writeFile(wb, `asistencia_${fecha}.xlsx`);
+}
+
+/* =======================================================================
+   4) VISTA ESTUDIANTE
+======================================================================= */
+async function renderStudentView(sessionId){
+  $app.innerHTML = `
+    <div class="eyebrow">Registro de asistencia</div>
+    <h1>Escaneaste el código</h1>
+    <div class="card center"><div class="spinner"></div></div>
+  `;
+
+  let snap;
+  try{
+    snap = await db.collection('sessions').doc(sessionId).get();
+  }catch(e){
+    console.error(e);
+    return renderStudentError('No se pudo conectar con el servidor. Revisa tu conexión a internet e inténtalo de nuevo.');
+  }
+
+  if (!snap.exists){
+    return renderStudentError('Este código QR no es válido o ya no existe. Pide a tu docente que active uno nuevo.');
+  }
+  const session = snap.data();
+  const now = Date.now();
+
+  if (!session.active || now >= session.expiresAt){
+    return renderStudentError('El código QR ya caducó (tiene una vigencia de 10 minutos). Avísale a tu docente si aún no has pasado asistencia.');
+  }
+
+  const yaRegistrado = localStorage.getItem('asistencia_submitted_' + sessionId);
+  if (yaRegistrado){
+    try{ return renderStudentDone(JSON.parse(yaRegistrado), session); }catch(e){}
+  }
+
+  renderStudentForm(sessionId, session);
+}
+
+function renderStudentError(message){
+  $app.innerHTML = `
+    <div class="eyebrow">Registro de asistencia</div>
+    <h1>No se pudo registrar</h1>
+    <div class="card"><div class="error-box">${escapeHtml(message)}</div></div>
+  `;
+}
+
+function renderStudentForm(sessionId, session){
+  $app.innerHTML = `
+    <div class="eyebrow">${session.grupo ? escapeHtml(session.grupo) : 'Registro de asistencia'}</div>
+    <h1>Confirma tu asistencia</h1>
+    <p class="sub">Escribe tu nombre completo, comenzando por tus apellidos.</p>
+    <div class="card">
+      <label for="apellidos">Apellidos</label>
+      <input type="text" id="apellidos" placeholder="Ej. Ramírez López" autocomplete="family-name">
+      <label for="nombres">Nombre(s)</label>
+      <input type="text" id="nombres" placeholder="Ej. Ciriaco" autocomplete="given-name">
+      <button class="btn-primary" id="btnRegistrar">Registrar mi asistencia</button>
+      <div class="timer-label" id="msgArea" style="margin-top:10px;"></div>
+    </div>
+  `;
+  document.getElementById('btnRegistrar').addEventListener('click', () => enviarRegistro(sessionId));
+}
+
+async function enviarRegistro(sessionId){
+  const apellidos = document.getElementById('apellidos').value.trim();
+  const nombres = document.getElementById('nombres').value.trim();
+  const msg = document.getElementById('msgArea');
+  const btn = document.getElementById('btnRegistrar');
+
+  if (!apellidos || !nombres){
+    msg.textContent = 'Completa apellidos y nombre(s) antes de continuar.';
+    msg.style.color = 'var(--gis-rojo)';
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = 'Registrando…';
+
+  try{
+    const freshSnap = await db.collection('sessions').doc(sessionId).get();
+    const fresh = freshSnap.exists ? freshSnap.data() : null;
+    if (!fresh || !fresh.active || Date.now() >= fresh.expiresAt){
+      return renderStudentError('El código QR caducó justo mientras te registrabas. Avísale a tu docente.');
+    }
+
+    const record = { apellidos, nombres, timestamp: firebase.firestore.FieldValue.serverTimestamp() };
+    await db.collection('sessions').doc(sessionId).collection('registros').add(record);
+
+    const localRecord = { apellidos, nombres, timestamp: Date.now() };
+    localStorage.setItem('asistencia_submitted_' + sessionId, JSON.stringify(localRecord));
+    renderStudentDone(localRecord, fresh);
+  }catch(e){
+    console.error(e);
+    btn.disabled = false;
+    btn.textContent = 'Registrar mi asistencia';
+    msg.textContent = 'No se pudo guardar tu registro. Verifica tu conexión e inténtalo de nuevo.';
+    msg.style.color = 'var(--gis-rojo)';
+  }
+}
+
+function renderStudentDone(record, session){
+  $app.innerHTML = `
+    <div class="eyebrow">${session && session.grupo ? escapeHtml(session.grupo) : 'Registro de asistencia'}</div>
+    <h1>Asistencia registrada</h1>
+    <div class="card center">
+      <div class="stamp">✓ Registrado</div>
+      <p class="sub" style="margin-top:18px; margin-bottom:0;">
+        ${escapeHtml(record.apellidos)} ${escapeHtml(record.nombres)}<br>
+        <span class="hora">${fmtHora(record.timestamp)}</span>
+      </p>
+    </div>
+  `;
+}
+</script>
+</body>
+</html>
